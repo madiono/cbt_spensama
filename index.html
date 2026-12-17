@@ -621,6 +621,35 @@
                         </div>
                     </div>
                     <div class="bg-white rounded-xl shadow-sm border border-gray-200 overflow-x-auto">
+                        <table class="w-full text-sm text-left">
+                            <thead class="bg-gray-50 text-gray-600 uppercase text-xs border-b">
+                                <tr>
+                                    <th class="px-4 py-3">No. Peserta</th>
+                                    <th class="px-4 py-3">Nama Lengkap</th>
+                                    <th class="px-4 py-3">Kelas</th>
+                                    <th class="px-4 py-3">Password</th>
+                                    <th class="px-4 py-3 text-right">Aksi</th>
+                                </tr>
+                            </thead>
+                            <tbody id="table-participants-body" class="divide-y"></tbody>
+                        </table>
+                    </div>
+                </div>
+
+                <!-- TAB 5: MONITORING & NILAI -->
+                <div id="adm-tab-monitoring" class="admin-tab hidden space-y-4">
+                    <div class="flex flex-wrap justify-between items-center gap-2 no-print">
+                        <h3 class="font-bold text-gray-800">Monitoring Real-Time & Hasil Nilai</h3>
+                        <div class="flex gap-2">
+                            <button onclick="exportResultsExcel()" class="bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold px-4 py-2 rounded-lg shadow flex items-center gap-2">
+                                <i class="fa-solid fa-file-excel"></i> Export Excel (.xlsx)
+                            </button>
+                            <button onclick="window.print()" class="bg-slate-700 hover:bg-slate-800 text-white text-xs font-bold px-4 py-2 rounded-lg shadow flex items-center gap-2">
+                                <i class="fa-solid fa-print"></i> Cetak / PDF
+                            </button>
+                        </div>
+                    </div>
+                    <div class="bg-white rounded-xl shadow-sm border border-gray-200 overflow-x-auto">
                         <table class="w-full text-sm text-left print-table">
                             <thead class="bg-gray-50 text-gray-600 uppercase text-xs border-b">
                                 <tr>
@@ -707,8 +736,8 @@
          * Jika dibiarkan kosong/placeholder, aplikasi otomatis berjalan dalam
          * MODE DEMO LOKAL (menggunakan localStorage & data awal realistis).
          */
-        const SUPABASE_URL = 'https://tpuvokwrywndlioklbcm.supabase.co'; // Contoh: 'https://xxxx.supabase.co'
-        const SUPABASE_ANON_KEY = 'sb_publishable_rqVMIOsssYv73jh3IgzSXw_4z1p1e1_'; // Contoh: 'eyJhbGciOiJIUzI1NiIs...'
+        const SUPABASE_URL = ''; // Contoh: 'https://xxxx.supabase.co'
+        const SUPABASE_ANON_KEY = ''; // Contoh: 'eyJhbGciOiJIUzI1NiIs...'
 
         let supabaseClient = null;
         let isDemoMode = true;
@@ -843,10 +872,15 @@
         function loadLocalDB() {
             const saved = localStorage.getItem(LOCAL_DB_KEY);
             if (saved) {
-                try { localDB = JSON.parse(saved); } catch (e) {}
-            } else {
-                saveLocalDB();
+                try {
+                    const parsed = JSON.parse(saved);
+                    if (parsed && Array.isArray(parsed.participants) && parsed.participants.length > 0) {
+                        localDB = parsed;
+                        return;
+                    }
+                } catch (e) {}
             }
+            saveLocalDB();
         }
         function saveLocalDB() {
             localStorage.setItem(LOCAL_DB_KEY, JSON.stringify(localDB));
@@ -1401,40 +1435,44 @@
 
             // Tabel Peserta
             const tbPt = document.getElementById('table-participants-body');
-            tbPt.innerHTML = localDB.participants.map(p => `
-                <tr class="hover:bg-gray-50">
-                    <td class="px-4 py-3 font-mono font-bold text-blue-900">${p.participant_number}</td>
-                    <td class="px-4 py-3 font-semibold">${p.name}</td>
-                    <td class="px-4 py-3">${p.class_name || '-'}</td>
-                    <td class="px-4 py-3 font-mono text-gray-500">${p.password}</td>
-                    <td class="px-4 py-3 text-right">
-                        <button onclick="deleteParticipant('${p.id}')" class="text-red-600 hover:text-red-800 text-xs font-bold"><i class="fa-solid fa-trash"></i> Hapus</button>
-                    </td>
-                </tr>
-            `).join('');
+            if (tbPt) {
+                tbPt.innerHTML = localDB.participants.map(p => `
+                    <tr class="hover:bg-gray-50">
+                        <td class="px-4 py-3 font-mono font-bold text-blue-900">${p.participant_number}</td>
+                        <td class="px-4 py-3 font-semibold">${p.name}</td>
+                        <td class="px-4 py-3">${p.class_name || '-'}</td>
+                        <td class="px-4 py-3 font-mono text-gray-500">${p.password}</td>
+                        <td class="px-4 py-3 text-right">
+                            <button onclick="deleteParticipant('${p.id}')" class="text-red-600 hover:text-red-800 text-xs font-bold"><i class="fa-solid fa-trash"></i> Hapus</button>
+                        </td>
+                    </tr>
+                `).join('');
+            }
 
             // Tabel Monitoring
             const tbMon = document.getElementById('table-monitoring-body');
-            if (localDB.sessions.length === 0) {
-                tbMon.innerHTML = '<tr><td colspan="7" class="text-center py-6 text-gray-400">Belum ada peserta yang memulai ujian.</td></tr>';
-            } else {
-                tbMon.innerHTML = localDB.sessions.map(s => {
-                    const p = localDB.participants.find(x => x.id === s.participant_id) || { participant_number: '-', name: 'Terhapus' };
-                    const ex = localDB.exams.find(x => x.id === s.exam_id) || { title: '-' };
-                    return `
-                        <tr class="hover:bg-gray-50">
-                            <td class="px-4 py-3 font-mono font-bold">${p.participant_number}</td>
-                            <td class="px-4 py-3 font-semibold">${p.name}</td>
-                            <td class="px-4 py-3 text-xs">${ex.title}</td>
-                            <td class="px-4 py-3"><span class="px-2 py-0.5 rounded-full text-xs font-bold ${s.status === 'FINISHED' ? 'bg-emerald-100 text-emerald-700' : 'bg-amber-100 text-amber-700'}">${s.status}</span></td>
-                            <td class="px-4 py-3 text-center">${s.violations || 0}x</td>
-                            <td class="px-4 py-3 text-center font-extrabold text-blue-900">${s.score}</td>
-                            <td class="px-4 py-3 text-right no-print">
-                                <button onclick="resetSession('${s.id}')" class="text-xs text-red-600 hover:underline font-bold">Reset</button>
-                            </td>
-                        </tr>
-                    `;
-                }).join('');
+            if (tbMon) {
+                if (localDB.sessions.length === 0) {
+                    tbMon.innerHTML = '<tr><td colspan="7" class="text-center py-6 text-gray-400">Belum ada peserta yang memulai ujian.</td></tr>';
+                } else {
+                    tbMon.innerHTML = localDB.sessions.map(s => {
+                        const p = localDB.participants.find(x => x.id === s.participant_id) || { participant_number: '-', name: 'Terhapus' };
+                        const ex = localDB.exams.find(x => x.id === s.exam_id) || { title: '-' };
+                        return `
+                            <tr class="hover:bg-gray-50">
+                                <td class="px-4 py-3 font-mono font-bold">${p.participant_number}</td>
+                                <td class="px-4 py-3 font-semibold">${p.name}</td>
+                                <td class="px-4 py-3 text-xs">${ex.title}</td>
+                                <td class="px-4 py-3"><span class="px-2 py-0.5 rounded-full text-xs font-bold ${s.status === 'FINISHED' ? 'bg-emerald-100 text-emerald-700' : 'bg-amber-100 text-amber-700'}">${s.status}</span></td>
+                                <td class="px-4 py-3 text-center">${s.violations || 0}x</td>
+                                <td class="px-4 py-3 text-center font-extrabold text-blue-900">${s.score}</td>
+                                <td class="px-4 py-3 text-right no-print">
+                                    <button onclick="resetSession('${s.id}')" class="text-xs text-red-600 hover:underline font-bold">Reset</button>
+                                </td>
+                            </tr>
+                        `;
+                    }).join('');
+                }
             }
         }
 
