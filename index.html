@@ -424,8 +424,11 @@ body.printing #printArea{display:block}
 <script>
 const APP_NAME = 'CBT Spensama';
 const APP_VERSION = '1.2.0';
-const API_URL = 'https://script.google.com/macros/s/AKfycbyQZgNrlTLxdudxS3xtlcAATrrON8TD6MaBW4eFZnbngIaYa7MwGXSv8XGDnXOk64Woow/exec';
-const APP_URL = location.href.split('#')[0];
+// URL Web App Google Apps Script (backend Kode.gs)
+const GAS_URL = 'https://script.google.com/macros/s/AKfycbyQZgNrlTLxdudxS3xtlcAATrrON8TD6MaBW4eFZnbngIaYa7MwGXSv8XGDnXOk64Woow/exec';
+// Bentuk /a/macros/<domain>/ meminta login Google dan diblokir browser (CORS) bila dipanggil dari luar,
+// jadi diubah otomatis ke bentuk umum /macros/s/.../exec dengan ID deployment yang sama.
+const API_URL = GAS_URL.replace(/\/a\/macros\/[^/]+\//, '/macros/');
 const KP = 'cbt_';
 const CDN = {
   xlsx: 'https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js',
@@ -518,23 +521,21 @@ const D = () => S.data;
 const isGuru = () => !!(S.user && S.user.role === 'guru');
 
 async function api(fn, ...args){
-  if(!API_URL || API_URL.indexOf('http') !== 0){
-    throw new Error('URL Backend GAS (API_URL) belum valid di index.html.');
-  }
-  const res = await fetch(API_URL, {
-    method: 'POST',
-    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-    body: JSON.stringify({ fn: fn, args: args })
-  });
-  const text = await res.text();
-  let json;
+  let res, hasil;
   try {
-    json = JSON.parse(text);
-  } catch(e) {
-    throw new Error('Respon server bukan JSON. Pastikan akses Web App GAS diset ke "Anyone".');
-  }
-  if(!json.ok) throw new Error(json.pesan || 'Terjadi kesalahan di server.');
-  return json.data;
+    // text/plain agar browser tidak mengirim preflight OPTIONS (tidak didukung GAS)
+    res = await fetch(API_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify({ fn: fn, args: args }),
+      credentials: 'omit',
+      redirect: 'follow'
+    });
+  } catch(e){ throw new Error('Tidak dapat terhubung ke server. Periksa internet atau pengaturan deployment GAS.'); }
+  try { hasil = await res.json(); }
+  catch(e){ throw new Error('Respons server tidak valid (HTTP ' + res.status + '). Pastikan akses deployment GAS = "Siapa saja".'); }
+  if(!hasil.ok) throw new Error(hasil.pesan || 'Terjadi kesalahan di server.');
+  return hasil.data;
 }
 function isExpired(e){ return /SESSION_EXPIRED/.test(String(e && e.message)); }
 function handleErr(e){
@@ -1000,8 +1001,130 @@ async function hapusSoal(id){
   if(!await confirmBox('Hapus soal ini?')) return;
   await run('deleteSoal', [S.token, [id]], 'Soal dihapus'); await reload();
 }
-function bukaImpor(){ toast('Gunakan file JSON/Excel untuk impor soal.', 'info'); }
-function eksporPaket(){ toast('Pilih soal untuk diekspor.', 'info'); }
+/* ---------- Impor & Ekspor Bank Soal ---------- */
+const KOLOM_SOAL = ['tipe','mapel','tingkat','bab','slot','pertanyaan','opsi_a','opsi_b','opsi_c','opsi_d','opsi_e','opsi_f','opsi_g','opsi_h','kunci','opsi_json','kunci_json','pembahasan','kesulitan','kognitif','indikator','level_akm','elemen','cp','tp','skor_maks','gambar_url','stimulus_judul','stimulus_jenis','stimulus','stimulus_gambar'];
+const OPSI_DAFTAR = ['pg','pg-kompleks','urutan'];
+
+function bukaImpor(){
+  openModal('Impor Soal dari JSON / Excel',
+    '<p class="small muted mb">Format: <code>.json</code>, <code>.xlsx</code>, <code>.xls</code>, atau <code>.csv</code>. Untuk Excel, unduh template lalu isi.</p>'
+    + '<label class="field"><span>Mapel (dipakai bila di file kosong)</span><select id="impMapel"><option value="">— ikuti isi file —</option>' + opts((D().mapel || []).map(m => [m.id, m.nama]), '') + '</select></label>'
+    + '<label class="drop"><input type="file" accept=".json,.xlsx,.xls,.csv" style="display:none" onchange="prosesImporSoal(this.files[0])"><span class="ms" style="font-size:36px">upload_file</span><div>Klik untuk pilih file soal</div></label>'
+    + '<div class="modal-actions mt"><button class="btn btn-ghost" onclick="unduhTemplateSoal()">Unduh Template Excel</button><button class="btn btn-ghost" onclick="closeModal()">Tutup</button></div>'
+  );
+}
+
+function barisKeSoal(baris){
+  const o = {};
+  Object.keys(baris).forEach(k => { o[k.trim().toLowerCase()] = String(baris[k]).trim(); });
+  if(!o.tipe && !o.pertanyaan) return null;
+  const tipe = o.tipe.toLowerCase().replace(/[_\s]+/g, '-');
+  const daftar = 'abcdefgh'.split('').map(h => o['opsi_' + h] || '').filter(Boolean);
+  const r = Object.assign({}, o);
+  const baca = (teks, nama) => { try { return JSON.parse(teks); } catch(e){ throw new Error('Kolom ' + nama + ' bukan JSON yang valid: ' + potong(o.pertanyaan, 40)); } };
+  r.opsi = o.opsi_json ? baca(o.opsi_json, 'opsi_json') : daftar;
+  if(o.kunci_json) r.kunci = baca(o.kunci_json, 'kunci_json');
+  else if(tipe === 'urutan') r.kunci = String(o.kunci || '').split(/[,;]+/).map(x => x.trim()).filter(Boolean);
+  return r;
+}
+
+async function prosesImporSoal(file){
+  if(!file) return;
+  const mapelId = $('#impMapel') ? $('#impMapel').value : '';
+  let masuk = 0, dilewati = 0; const gagal = [];
+  try {
+    loading(true);
+    let list, opt = { mapel_id: mapelId, sumber: 'impor' };
+    if(/\.json$/i.test(file.name)){
+      const j = JSON.parse((await file.text()).replace(/^\uFEFF/, ''));
+      list = Array.isArray(j) ? j : (j.soal || j.questions || j.data);
+      if(!Array.isArray(list)) throw new Error('Isi JSON harus berupa daftar soal.');
+      if(list.some(q => q && q.question && q.type)){ opt.format = 'export_cbt'; opt.versi = j.version || j.versi; }
+    } else {
+      const XLSX = await needXLSX();
+      const wb = XLSX.read(await file.arrayBuffer(), { type:'array' });
+      list = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { defval:'', raw:false }).map(barisKeSoal).filter(Boolean);
+    }
+    if(!list.length) throw new Error('Tidak ada soal di dalam file.');
+    for(let i = 0; i < list.length; i += 100){
+      const res = await api('importSoal', S.token, list.slice(i, i + 100), Object.assign({ offset: i }, opt));
+      masuk += res.masuk; dilewati += res.dilewati; gagal.push(...res.gagal);
+    }
+    openModal('Hasil Impor', '<p class="mb"><b>' + masuk + '</b> soal masuk, <b>' + dilewati + '</b> duplikat dilewati, <b>' + gagal.length + '</b> gagal.</p>'
+      + (gagal.length ? '<ul class="small muted" style="padding-left:18px">' + gagal.map(g => '<li>Soal ' + esc(g.no) + ': ' + esc(g.pesan) + '</li>').join('') + '</ul>' : '')
+      + '<div class="modal-actions mt"><button class="btn btn-primary" onclick="closeModal()">OK</button></div>');
+  } catch(e){
+    if(masuk) toast(masuk + ' soal sudah masuk sebelum terjadi kesalahan.', 'info');
+    handleErr(e);
+  } finally {
+    loading(false);
+    if(masuk) await reload();
+  }
+}
+
+function soalUntukEkspor(s){
+  const st = stimById(s.stimulus_id);
+  const o = { tipe:s.tipe, mapel:mapelNama(s.mapel_id), tingkat:s.tingkat, bab:s.bab, slot:s.slot, pertanyaan:s.pertanyaan, opsi:s.opsi, kunci:s.kunci, pembahasan:s.pembahasan, kesulitan:s.kesulitan, kognitif:s.kognitif, indikator:s.indikator, level_akm:s.level_akm, elemen:s.elemen, cp:s.cp, tp:s.tp, skor_maks:s.skor_maks, gambar_url:s.gambar_url };
+  if(st) Object.assign(o, { stimulus:st.teks, stimulus_judul:st.judul, stimulus_jenis:st.jenis, stimulus_gambar:st.gambar_url });
+  return o;
+}
+
+function soalTerpilih(){ const sel = S.sub.sel || {}; return D().soal.filter(s => sel[s.id]); }
+
+function eksporPaket(){
+  const n = soalTerpilih().length;
+  if(!n) return toast('Centang dulu soal yang akan diekspor.', 'info');
+  openModal('Ekspor ' + n + ' Soal',
+    '<p class="small muted mb">JSON cocok untuk cadangan atau pindah aplikasi. Excel cocok untuk diperiksa dan disunting.</p>'
+    + '<div class="modal-actions"><button class="btn btn-ghost" onclick="closeModal()">Batal</button><button class="btn btn-ghost" onclick="unduhSoal(\'xlsx\')">Excel</button><button class="btn btn-primary" onclick="unduhSoal(\'json\')">JSON</button></div>');
+}
+
+async function tulisExcel(rows, nama){
+  const XLSX = await needXLSX();
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(rows, { header: KOLOM_SOAL }), 'Soal');
+  XLSX.writeFile(wb, nama);
+}
+
+function soalKeBaris(o){
+  const b = Object.assign({}, o);
+  delete b.opsi; delete b.kunci;
+  if(OPSI_DAFTAR.includes(o.tipe) && o.opsi.length <= 8){
+    o.opsi.forEach((x, i) => { b['opsi_' + huruf(i).toLowerCase()] = x; });
+    b.kunci = [].concat(o.kunci).map(huruf).join(',');
+  } else if(o.tipe === 'bs') b.kunci = o.kunci ? 'Benar' : 'Salah';
+  else if(o.tipe === 'isian' || o.tipe === 'essay') b.kunci = o.kunci;
+  else { b.opsi_json = JSON.stringify(o.opsi); b.kunci_json = JSON.stringify(o.kunci); }
+  return b;
+}
+
+async function unduhSoal(jenis){
+  const list = soalTerpilih().map(soalUntukEkspor);
+  const nama = 'bank-soal-' + keInput(new Date()).slice(0, 10);
+  try {
+    if(jenis === 'xlsx') await tulisExcel(list.map(soalKeBaris), nama + '.xlsx');
+    else {
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(new Blob([JSON.stringify({ soal: list }, null, 2)], { type:'application/json' }));
+      a.download = nama + '.json';
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+    }
+    closeModal(); toast(list.length + ' soal diekspor', 'ok');
+  } catch(e){ handleErr(e); }
+}
+
+async function unduhTemplateSoal(){
+  try {
+    await tulisExcel([
+      { tipe:'pg', mapel:'IPA', tingkat:'7', pertanyaan:'Satuan SI untuk massa adalah ...', opsi_a:'gram', opsi_b:'ons', opsi_c:'kilogram', opsi_d:'newton', kunci:'C' },
+      { tipe:'pg-kompleks', mapel:'IPA', tingkat:'7', pertanyaan:'Pilih SEMUA makhluk hidup.', opsi_a:'Jamur', opsi_b:'Batu', opsi_c:'Lumut', kunci:'A,C' },
+      { tipe:'bs', mapel:'IPA', tingkat:'7', pertanyaan:'Bulan memancarkan cahaya sendiri.', kunci:'Salah' },
+      { tipe:'isian', mapel:'IPA', tingkat:'7', pertanyaan:'Gas hasil fotosintesis adalah ...', kunci:'oksigen|O2' },
+      { tipe:'essay', mapel:'IPA', tingkat:'7', pertanyaan:'Mengapa hutan perlu dijaga?', kunci:'Rubrik penilaian', skor_maks:4 }
+    ], 'template-soal.xlsx');
+  } catch(e){ handleErr(e); }
+}
 
 /* ---------- UJIAN (dengan pemilihan SLOT) ---------- */
 function pgUjian(){
